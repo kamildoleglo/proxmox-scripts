@@ -61,10 +61,17 @@ systemctl start cloudflare-ips.service
 systemctl enable --now cloudflare-ips.timer
 nft list table inet cf_origin >/dev/null
 
-# Origin CA certificate: what Caddy shows Cloudflare. Only Cloudflare trusts it,
-# which is fine because nothing else is allowed to connect.
-install -m 0644 -o root -g root /root/origin.pem /etc/caddy/origin.pem
-install -m 0640 -o root -g caddy /root/origin.key /etc/caddy/origin.key
+# Origin CA certificates: what Caddy shows Cloudflare. Only Cloudflare trusts them,
+# which is fine because nothing else is allowed to connect. One cert+key bundle per
+# domain, named after it; Caddy picks the matching one per hostname. More domains
+# are added later with `proxy-site cert add`.
+domain="$(openssl x509 -in /root/origin.pem -noout -ext subjectAltName \
+    | grep -o 'DNS:[^,]*' | cut -d: -f2 | sed 's/^\*\.//' | head -n1)"
+[[ -n $domain ]] || { echo "the certificate has no hostnames" >&2; exit 1; }
+install -d -m 0750 -o root -g caddy /etc/caddy/certs
+cat /root/origin.pem /root/origin.key > "/etc/caddy/certs/$domain.pem"
+chown root:caddy "/etc/caddy/certs/$domain.pem"
+chmod 0640 "/etc/caddy/certs/$domain.pem"
 
 # Cloudflare presents a client cert signed by this CA on every request to the
 # origin (Authenticated Origin Pulls); Caddy rejects anyone else.
@@ -93,11 +100,12 @@ cat > /etc/caddy/Caddyfile <<'EOF'
 	}
 }
 
-# Imported by every site: serves the Origin CA certificate and rejects TLS
-# connections that don't present Cloudflare's origin-pull client certificate
+# Imported by every site: serves the matching Origin CA certificate and rejects
+# TLS connections that don't present Cloudflare's origin-pull client certificate
 # (Authenticated Origin Pulls).
 (cloudflare_only) {
-	tls /etc/caddy/origin.pem /etc/caddy/origin.key {
+	tls {
+		load /etc/caddy/certs
 		client_auth {
 			mode require_and_verify
 			trust_pool file /etc/caddy/cloudflare-origin-pull-ca.pem

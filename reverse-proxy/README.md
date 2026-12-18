@@ -64,12 +64,40 @@ pct exec 120 -- proxy-site rm app.example.com
 ```
 
 - `--insecure` is for backends with a self-signed HTTPS certificate, like the Proxmox UI.
-- The hostname must be covered by the Origin certificate. The default `*.example.com` +
-  `example.com` covers the domain and one level of subdomains, not `a.b.example.com`.
+- The hostname must be covered by one of the Origin certificates (see below). The
+  default `*.example.com` + `example.com` covers the domain and one level of
+  subdomains, not `a.b.example.com`.
 - Each change is validated before Caddy reloads (with no downtime) and rolled back if
   it's invalid.
 - Sites are plain Caddy files in `/etc/caddy/sites/`, so for anything custom you can
   write one by hand. Start it with `import cloudflare_only`.
+
+## More domains
+
+The proxy can serve any number of domains, each with its own Origin certificate. For
+a new domain in your Cloudflare account:
+
+1. **Cloudflare dashboard**, for the new domain: the same settings as the first one.
+   That's a proxied `A` record (or `*`) pointing at your public IP, SSL mode
+   **Full (strict)**, and **Authenticated Origin Pulls** on. Port 443 is already
+   forwarded.
+2. **Certificate:** it asks you to paste the certificate and key, and explains how to
+   create them:
+   ```bash
+   pct exec 120 -- proxy-site cert add
+   ```
+   Or from files: `cat origin.pem origin.key | pct exec 120 -- proxy-site cert add`.
+3. **Sites:** `pct exec 120 -- proxy-site add newdomain.com 192.168.1.60`.
+
+```bash
+pct exec 120 -- proxy-site cert list           # domains, hostnames covered, expiry
+pct exec 120 -- proxy-site cert rm olddomain.com
+```
+
+Certificates are stored as one cert+key file per domain in `/etc/caddy/certs/`, and
+Caddy picks the matching one for each hostname. Adding a certificate for a domain that
+already has one replaces it, which is also how you renew. `cert rm` and replacing both
+refuse to leave a site without a certificate.
 
 ## How it's locked down
 
@@ -80,9 +108,9 @@ pct exec 120 -- proxy-site rm app.example.com
 | SSL mode *Full (strict)* + Origin CA certificate | Cloudflare → origin traffic is encrypted, and Cloudflare verifies the certificate it issued to you. |
 | Real client IP | Caddy trusts `CF-Connecting-IP` only from Cloudflare's ranges and passes the visitor's IP to backends in `X-Forwarded-For` and `X-Real-IP`. |
 
-No secrets for Cloudflare's API are stored anywhere. The only sensitive file is the
-Origin certificate's private key, `/etc/caddy/origin.key`, readable only by root and
-Caddy.
+No secrets for Cloudflare's API are stored anywhere. The only sensitive files are the
+Origin certificates with their private keys in `/etc/caddy/certs/`, readable only by
+root and Caddy.
 
 ## Notes
 
@@ -95,15 +123,10 @@ Caddy.
 - LAN clients also go through Cloudflare. Pointing local DNS at the container directly
   won't work, because they have neither a trusted certificate nor the origin-pull
   client certificate. Reach the backends by their LAN IPs instead.
-- **Replacing the certificate** (another domain, or after it expires): create a new one
-  in Cloudflare covering every hostname you need, then:
-  ```bash
-  pct push 120 origin.pem /etc/caddy/origin.pem --perms 0644
-  pct push 120 origin.key /root/origin.key --perms 0600
-  pct exec 120 -- install -m 0640 -g caddy /root/origin.key /etc/caddy/origin.key
-  pct exec 120 -- rm /root/origin.key
-  pct exec 120 -- systemctl reload caddy
-  ```
+- **Upgrading an older install:** containers set up before multi-domain support keep
+  one certificate in `/etc/caddy/origin.{pem,key}`. Download the new `proxy-site` into
+  `/usr/local/sbin/`, and its first run moves the certificate to `/etc/caddy/certs/`.
+  If that fails, nothing is changed.
 - The zone-level origin-pull certificate is shared by all Cloudflare customers. For
   stronger isolation, upload your own client certificate in Cloudflare (per-hostname
   Authenticated Origin Pulls) and point `trust_pool` in `/etc/caddy/Caddyfile` at its CA.

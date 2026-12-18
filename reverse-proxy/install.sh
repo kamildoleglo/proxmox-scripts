@@ -184,4 +184,5 @@ ${bold}Finish setup:${reset}
   3. Add sites (hostnames must be covered by the certificate: $cert_hosts):
        pct exec $CTID -- proxy-site add app.example.com 192.168.1.50:8080
        pct exec $CTID -- proxy-site list
+     Other domains need their own certificate first: pct exec $CTID -- proxy-site cert add
 EOF
